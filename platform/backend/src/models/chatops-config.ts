@@ -6,6 +6,7 @@ import type {
   NgrokDbConfig,
   SecretValue,
   SlackDbConfig,
+  WhatsAppDbConfig,
 } from "@/types";
 import SecretModel from "./secret";
 
@@ -19,6 +20,7 @@ const FORCE_DB = true;
 const MS_TEAMS_SECRET_NAME = "chatops-ms-teams";
 const SLACK_SECRET_NAME = "chatops-slack";
 const NGROK_SECRET_NAME = "chatops-ngrok";
+const WHATSAPP_SECRET_NAME = "chatops-whatsapp";
 
 class ChatOpsConfigModel {
   async getMsTeamsConfig(): Promise<MsTeamsDbConfig | null> {
@@ -58,6 +60,15 @@ class ChatOpsConfigModel {
     logger.info("ChatOpsConfigModel: saved Slack config to DB");
   }
 
+  async getWhatsAppConfig(): Promise<WhatsAppDbConfig | null> {
+    return this.getConfig<WhatsAppDbConfig>(WHATSAPP_SECRET_NAME);
+  }
+
+  async saveWhatsAppConfig(value: WhatsAppDbConfig): Promise<void> {
+    await this.saveConfig(WHATSAPP_SECRET_NAME, value as unknown as SecretValue);
+    logger.info("ChatOpsConfigModel: saved WhatsApp config to DB");
+  }
+
   async getNgrokConfig(): Promise<NgrokDbConfig | null> {
     return this.getConfig<NgrokDbConfig>(NGROK_SECRET_NAME);
   }
@@ -71,9 +82,10 @@ class ChatOpsConfigModel {
    * Non-secret ChatOps connectivity snapshot for audit diffs.
    */
   async getRedactedSnapshotForAudit(): Promise<Record<string, unknown>> {
-    const [ms, slack, ngrok] = await Promise.all([
+    const [ms, slack, whatsapp, ngrok] = await Promise.all([
       this.getMsTeamsConfig(),
       this.getSlackConfig(),
+      this.getWhatsAppConfig(),
       this.getNgrokConfig(),
     ]);
 
@@ -94,6 +106,14 @@ class ChatOpsConfigModel {
             hasSigningSecret: Boolean(slack.signingSecret),
             hasAppId: Boolean(slack.appId),
             hasAppLevelToken: Boolean(slack.appLevelToken),
+          }
+        : null,
+      whatsapp: whatsapp
+        ? {
+            enabled: whatsapp.enabled,
+            hasPhoneNumberId: Boolean(whatsapp.phoneNumberId),
+            hasAccessToken: Boolean(whatsapp.accessToken),
+            hasWebhookVerifyToken: Boolean(whatsapp.webhookVerifyToken),
           }
         : null,
       ngrok: ngrok

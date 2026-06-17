@@ -1453,6 +1453,162 @@ const chatopsRoutes: FastifyPluginAsyncZod = async (fastify) => {
   );
 
   /**
+   * WhatsApp webhook verification endpoint (GET).
+   * Meta sends a hub.challenge that must be echoed back to verify ownership.
+   */
+  fastify.get(
+    "/api/webhooks/chatops/whatsapp",
+    {
+      schema: {
+        description: "WhatsApp webhook verification endpoint",
+        tags: ["ChatOps Webhooks"],
+        querystring: z.object({
+          "hub.mode": z.string().optional(),
+          "hub.verify_token": z.string().optional(),
+          "hub.challenge": z.string().optional(),
+        }),
+        response: {
+          200: z.string(),
+          400: z.object({
+            error: z.object({ message: z.string(), type: z.string() }),
+          }),
+        },
+      },
+    },
+    async (request, reply) => {
+      const provider = chatOpsManager.getWhatsAppProvider();
+      if (!provider) {
+        throw new ApiError(400, "WhatsApp chatops provider not configured");
+      }
+
+      const query = request.query as {
+        "hub.mode"?: string;
+        "hub.verify_token"?: string;
+        "hub.challenge"?: string;
+      };
+
+      try {
+        const challenge = provider.verifyWebhookChallenge(
+          query["hub.mode"] ?? "",
+          query["hub.verify_token"] ?? "",
+          query["hub.challenge"] ?? "",
+        );
+        return reply.type("text/plain").send(challenge);
+      } catch {
+        throw new ApiError(400, "Webhook verification failed");
+      }
+    },
+  );
+
+  /**
+   * WhatsApp webhook endpoint (POST).
+   * Receives incoming messages from the WhatsApp Cloud API.
+   */
+  fastify.post(
+    "/api/webhooks/chatops/whatsapp",
+    {
+      schema: {
+        description: "WhatsApp Cloud API webhook endpoint",
+        tags: ["ChatOps Webhooks"],
+        body: z.unknown(),
+        response: {
+          200: z.object({ ok: z.boolean() }),
+          400: z.object({
+            error: z.object({ message: z.string(), type: z.string() }),
+          }),
+          429: z.object({
+            error: z.object({ message: z.string(), type: z.string() }),
+          }),
+          500: z.object({
+            error: z.object({ message: z.string(), type: z.string() }),
+          }),
+        },
+      },
+    },
+    async (request, reply) => {
+      const provider = chatOpsManager.getWhatsAppProvider();
+      if (!provider) {
+        throw new ApiError(400, "WhatsApp chatops provider not configured");
+      }
+
+      // Rate limiting
+      const clientIp = request.ip || "unknown";
+      const rateLimitKey =
+        `${CacheKey.WebhookRateLimit}-chatops-whatsapp-${clientIp}` as AllowedCacheKey;
+      if (
+        await isRateLimited(rateLimitKey, {
+          windowMs: CHATOPS_RATE_LIMIT.WINDOW_MS,
+          maxRequests: CHATOPS_RATE_LIMIT.MAX_REQUESTS,
+        })
+      ) {
+        throw new ApiError(429, "Too many requests");
+      }
+
+      // Verify payload signature (optional — only enforced when appSecret is set)
+      const rawBody = JSON.stringify(request.body);
+      const sig =
+        (request.headers["x-hub-signature-256"] as string | undefined) ?? "";
+      if (!provider.verifyPayloadSignature(rawBody, sig)) {
+        logger.warn("[ChatOps] Invalid WhatsApp webhook signature");
+        throw new ApiError(400, "Invalid request signature");
+      }
+
+      chatOpsManager
+        .handleIncomingMessage(provider, request.body)
+        .catch((error) => {
+          logger.error(
+            { error: error instanceof Error ? error.message : String(error) },
+            "[ChatOps] Error processing WhatsApp message (async)",
+          );
+        });
+
+      return reply.send({ ok: true });
+    },
+  );
+
+  /**
+   * Update WhatsApp chatops config.
+   * Persists to DB and reinitializes the chatops manager.
+   */
+  fastify.put(
+    "/api/chatops/config/whatsapp",
+    {
+      schema: {
+        operationId: RouteId.UpdateWhatsAppChatOpsConfig,
+        description: "Update WhatsApp chatops configuration",
+        tags: ["ChatOps"],
+        body: z.object({
+          enabled: z.boolean().optional(),
+          phoneNumberId: z.string().max(128).optional(),
+          accessToken: z.string().max(512).optional(),
+          webhookVerifyToken: z.string().max(256).optional(),
+          appSecret: z.string().max(256).optional(),
+        }),
+        response: constructResponseSchema(z.object({ success: z.boolean() })),
+      },
+    },
+    async (request, reply) => {
+      const { enabled, phoneNumberId, accessToken, webhookVerifyToken, appSecret } =
+        request.body;
+
+      const existing = await ChatOpsConfigModel.getWhatsAppConfig();
+      const merged = {
+        enabled: enabled ?? existing?.enabled ?? false,
+        phoneNumberId: phoneNumberId ?? existing?.phoneNumberId ?? "",
+        accessToken: accessToken ?? existing?.accessToken ?? "",
+        webhookVerifyToken:
+          webhookVerifyToken ?? existing?.webhookVerifyToken ?? "",
+        appSecret: appSecret ?? existing?.appSecret,
+      };
+
+      await ChatOpsConfigModel.saveWhatsAppConfig(merged);
+      await chatOpsManager.reinitialize();
+
+      return reply.send({ success: true });
+    },
+  );
+
+  /**
    * Refresh channel discovery for a provider.
    * Clears the TTL cache, then triggers immediate discovery if the provider
    * supports it (e.g., Slack). Otherwise channels are re-discovered on the
@@ -1577,6 +1733,18 @@ async function getProviderInfo(providerType: ChatOpsProviderType): Promise<{
                 teamId: provider.getWorkspaceId() ?? undefined,
               }
             : undefined,
+      };
+    }
+    case "whatsapp": {
+      const provider = chatOpsManager.getWhatsAppProvider();
+      const dbConfig = await ChatOpsConfigModel.getWhatsAppConfig();
+      return {
+        id: "whatsapp",
+        displayName: "WhatsApp",
+        configured: provider?.isConfigured() ?? false,
+        credentials: {
+          appId: maskValue(dbConfig?.phoneNumberId ?? ""),
+        },
       };
     }
   }

@@ -5,7 +5,7 @@ import type { A2AAttachment } from "@/agents/a2a-executor";
  * ChatOps provider types enum
  * Used for PG ENUM in database schema
  */
-export const ChatOpsProviderTypeSchema = z.enum(["ms-teams", "slack"]);
+export const ChatOpsProviderTypeSchema = z.enum(["ms-teams", "slack", "whatsapp"]);
 export type ChatOpsProviderType = z.infer<typeof ChatOpsProviderTypeSchema>;
 
 export const ChatOpsConnectionModeSchema = z.enum(["webhook", "socket"]);
@@ -13,6 +13,15 @@ export type ChatOpsConnectionMode = z.infer<typeof ChatOpsConnectionModeSchema>;
 
 export const ChatOpsStatusSchema = z.enum(["configured", "unassigned"]);
 export type ChatOpsStatus = z.infer<typeof ChatOpsStatusSchema>;
+
+/** WhatsApp Cloud API configuration stored in DB */
+export interface WhatsAppDbConfig {
+  enabled: boolean;
+  phoneNumberId: string;
+  accessToken: string;
+  webhookVerifyToken: string;
+  appSecret?: string;
+}
 
 /** Credentials shape returned by the chatops status endpoint */
 export const ChatOpsProviderCredentialsSchema = z
